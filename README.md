@@ -4,4 +4,4 @@ SOLO-fedLCA is an R implementation of a communication-efficient federated infere
 
 This code accompanies the paper:
 
-> Weixi Zhu et al., "SOLO-fedLCA: Single-Round Federated Latent Class Analysis with Application to Peripheral Artery Disease"
+> Weixi Zhu et al., "SOLO-fedLCA: A single-round, lossless federated framework for multi-institutional latent phenotyping"
