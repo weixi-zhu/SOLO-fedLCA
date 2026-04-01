@@ -314,10 +314,10 @@ data_gen <- function(
   # ----- true latent class parameters -----
 
   # class-specific Bernoulli probabilities (random)
-  beta1_true <- matrix(runif(l * d1, 0.15, 0.85), nrow = l, ncol = d1)
+  beta1_true <- matrix(runif(l * d1, 0.1, 0.9), nrow = l, ncol = d1)
 
   # class-specific lognormal parameters
-  mu_true    <- matrix(rnorm(l * d2, mean = -1, sd = 0.5), nrow = l, ncol = d2)
+  mu_true    <- matrix(runif(l * d2, -1.6, -0.4), nrow = l, ncol = d2)
   sigma_true <- matrix(runif(l * d2, 0.4, 1.0), nrow = l, ncol = d2)
 
   # site-specific mixing proportions
@@ -328,10 +328,10 @@ data_gen <- function(
   my_data <- vector("list", s)
 
   # survival parameters
-  shape_male <- 1.3
-  shape_mace <- 1.4
-  scale_male <- c(420, 320, 220)
-  scale_mace <- c(380, 280, 180)
+  shape_male <- 1
+  shape_mace <- 1
+  scale_male <- c(2000, 1500, 1000)
+  scale_mace <- c(6000, 5000, 4000)
 
   # validation variable names (generic)
   validation_vars <- paste0("val_bin_", seq_len(10))
@@ -376,9 +376,9 @@ data_gen <- function(
     # -------------------------
     # demographics
     # -------------------------
-    dat$age    <- round(rnorm(n_k, 68, 9))
-    dat$gender <- rbinom(n_k, 1, 0.65)
-    dat$race   <- rbinom(n_k, 1, 0.65)
+    dat$age    <- round(rnorm(n_k, 67, 10))
+    dat$gender <- rbinom(n_k, 1, 0.25)
+    dat$race   <- rbinom(n_k, 1, 0.77)
 
     # -------------------------
     # survival outcomes
@@ -447,8 +447,8 @@ data_gen <- function(
 ##########################################################
 
 l <- 3 # number of latent classes
-s <- 5 # number of sites
-n_site <- c(350, 280, 310, 260, 400) # sample size for each site
+s <- 7 # number of sites
+n_site <- c(770, 518, 364, 180, 166, 164, 105) # sample size for each site
 d1_all <- 17  # number of binary variables
 d2_all <- 1 # number of continuous variables
 
@@ -529,12 +529,6 @@ gamma_local <- matrix(NA, nrow = s, ncol = l)
 beta1_local <- array(NA, dim = c(l, d1, s))
 mu_local <- array(NA, dim = c(l, d2, s))
 sigma_local <- array(NA, dim = c(l, d2, s))
-
-
-gamma_local_origin <- gamma_local
-beta1_local_origin <- beta1_local
-mu_local_origin <- mu_local
-sigma_local_origin <- sigma_local
 
 
 for (k in seq_len(s)) {
@@ -1056,7 +1050,8 @@ radar_df <- round(as.data.frame(prob_mat)[, c(
   "bin1",
   "bin2",
   "bin3",
-  "bin4"
+  "bin4",
+  "bin5"
 )], 2)
 
 # add min/max rows required by fmsb
