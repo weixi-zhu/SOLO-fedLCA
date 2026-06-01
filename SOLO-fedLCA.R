@@ -203,6 +203,67 @@ loglike_pooled <- function(my_beta1, my_mu, my_sigma, my_gamma) {
 }
 
 
+
+# posterior class probabilities for one site at final fitted parameters
+compute_posterior_site <- function(my_beta1, my_mu, my_sigma, my_gammas, k) {
+  data_k <- my_data[[k]]
+  n_k <- n_site[k]
+
+  like_mat <- matrix(1, nrow = n_k, ncol = l)
+
+  # binary variables
+  if (d1 > 0) {
+    x_bin <- as.matrix(data_k[, 1:d1, drop = FALSE])
+
+    for (ll in seq_len(l)) {
+      lik_ll <- rep(1, n_k)
+
+      for (j in seq_len(d1)) {
+        xj <- x_bin[, j]
+        p <- my_beta1[ll, j]
+
+        lik_ll <- lik_ll *
+          ifelse(!is.na(xj) & xj == 1, p,
+            ifelse(!is.na(xj) & xj == 0, 1 - p, 1)
+          )
+      }
+
+      like_mat[, ll] <- like_mat[, ll] * lik_ll
+    }
+  }
+
+  # continuous variables
+  d2_tmp <- d - d1
+  if (d2_tmp > 0) {
+    x_cont <- as.matrix(data_k[, (d1 + 1):d, drop = FALSE])
+
+    for (ll in seq_len(l)) {
+      lik_ll <- like_mat[, ll]
+
+      for (j in seq_len(d2_tmp)) {
+        xj <- x_cont[, j]
+
+        lik_ll <- lik_ll *
+          ifelse(!is.na(xj),
+            dlnorm(
+              xj,
+              meanlog = my_mu[ll, j],
+              sdlog = my_sigma[ll, j]
+            ),
+            1
+          )
+      }
+
+      like_mat[, ll] <- lik_ll
+    }
+  }
+
+  like_mat <- sweep(like_mat, 2, my_gammas, "*")
+  row_sum <- rowSums(like_mat)
+
+  like_mat / row_sum
+}
+
 # majorization function for beta
 majorize_beta <- function(my_beta) {
   # unpack parameter vector
@@ -290,6 +351,71 @@ my_criterion <- function(my_beta, my_gamma) {
   res3 <- 0.5 * as.numeric(t(diff_theta) %*% total_hess %*% diff_theta)
 
   res1 + res2 + res3
+}
+
+
+# weighted M-step updates with variable-specific observed denominators
+weighted_binary_update <- function(x_bin, w, old = NULL, eps = 1e-8) {
+  obs <- !is.na(x_bin)
+  num <- colSums(ifelse(obs, x_bin, 0) * w)
+  den <- colSums(obs * w)
+  est <- num / den
+  if (!is.null(old)) {
+    bad <- !is.finite(est)
+    est[bad] <- old[bad]
+  }
+  pmin(pmax(est, eps), 1 - eps)
+}
+
+weighted_lognormal_update <- function(x_cont, w, old_mu = NULL, old_sigma = NULL, eps = 1e-8) {
+  log_x <- log(x_cont)
+  obs <- !is.na(log_x)
+  den <- colSums(obs * w)
+
+  mu <- colSums(ifelse(obs, log_x, 0) * w) / den
+  if (!is.null(old_mu)) {
+    bad_mu <- !is.finite(mu)
+    mu[bad_mu] <- old_mu[bad_mu]
+  }
+
+  diff <- sweep(log_x, 2, mu, "-")
+  sigma <- sqrt(colSums(ifelse(obs, diff^2, 0) * w) / den)
+  if (!is.null(old_sigma)) {
+    bad_sigma <- !is.finite(sigma)
+    sigma[bad_sigma] <- old_sigma[bad_sigma]
+  }
+  sigma <- pmax(sigma, eps)
+
+  list(mu = mu, sigma = sigma)
+}
+
+active_index_site <- function(k, l, s, d1, d2) {
+  # Site k's likelihood depends only on shared beta/mu/sigma and gamma_k.
+  p_beta <- l * d1 + l * d2 + l * d2
+  gamma_idx <- p_beta + ((k - 1) * l + seq_len(l))
+  c(seq_len(p_beta), gamma_idx)
+}
+
+compute_site_grad_hess_reduced <- function(loglike_obs_fun, theta_ref, k, l, s, d1, d2) {
+  p_theta <- length(theta_ref)
+  active_idx <- active_index_site(k, l = l, s = s, d1 = d1, d2 = d2)
+  theta_active <- theta_ref[active_idx]
+
+  f_active <- function(theta_active_new) {
+    theta_full <- theta_ref
+    theta_full[active_idx] <- theta_active_new
+    loglike_obs_fun(theta_full, k = k)
+  }
+
+  grad_active <- pracma::grad(f = f_active, x0 = theta_active)
+  hess_active <- pracma::hessian(f = f_active, x0 = theta_active)
+
+  grad_full <- rep(0, p_theta)
+  hess_full <- matrix(0, nrow = p_theta, ncol = p_theta)
+  grad_full[active_idx] <- grad_active
+  hess_full[active_idx, active_idx] <- hess_active
+
+  list(grad = grad_full, hess = hess_full)
 }
 
 
@@ -468,6 +594,7 @@ n       <- data_simulation$n
 d_all <- data_simulation$d
 tol <- 1e-3
 iter_max <- 20
+eps_par <- 1e-4
 n_cap <- max(n_site)
 
 # name variables
@@ -606,28 +733,30 @@ for (k in seq_len(s)) {
     # gammas
     gammas_new <- colSums(exp_con) / n_k
 
-    # update beta1
+    # update beta1 using variable-specific observed denominators
     if (d1 > 0) {
       for (ll in seq_len(l)) {
-        w <- exp_con[, ll]
-        num <- colSums(x_bin * w, na.rm = TRUE)
-        den <- sum(w)
-        beta1_new[ll, ] <- num / den
+        beta1_new[ll, ] <- weighted_binary_update(
+          x_bin = x_bin,
+          w = exp_con[, ll],
+          old = beta1_old[ll, ],
+          eps = eps_par
+        )
       }
     }
 
-    # update mu, sigma for log-normal
+    # update mu, sigma for log-normal using variable-specific observed denominators
     if (d2 > 0) {
       for (ll in seq_len(l)) {
-        w <- exp_con[, ll]
-        den <- sum(w)
-
-        # mu
-        mu_new[ll, ] <- colSums(log_x_cont * w, na.rm = TRUE) / den
-
-        # sigma
-        diff <- sweep(log_x_cont, 2, mu_new[ll, ], "-")
-        sigma_new[ll, ] <- sqrt(colSums((diff^2) * w, na.rm = TRUE) / den)
+        tmp_update <- weighted_lognormal_update(
+          x_cont = x_cont,
+          w = exp_con[, ll],
+          old_mu = mu_old[ll, ],
+          old_sigma = sigma_old[ll, ],
+          eps = eps_par
+        )
+        mu_new[ll, ] <- tmp_update$mu
+        sigma_new[ll, ] <- tmp_update$sigma
       }
     }
 
@@ -640,7 +769,14 @@ for (k in seq_len(s)) {
     )
     increment <- new_ll - old_ll
 
-    # prepare next iter
+    if (!is.finite(increment) || increment < -1e-8) {
+      message("Local EM update rejected at site ", k,
+              " and iteration ", iter,
+              " because the log-likelihood decreased.")
+      break
+    }
+
+    # prepare next iter using the latest accepted update
     gammas_old <- gammas_new
     beta1_old <- beta1_new
     mu_old <- mu_new
@@ -649,11 +785,11 @@ for (k in seq_len(s)) {
     iter <- iter + 1
   }
 
-  # save
-  gamma_local[k, ] <- gammas_new
-  beta1_local[, , k] <- beta1_new
-  mu_local[, , k] <- mu_new
-  sigma_local[, , k] <- sigma_new
+  # save latest accepted local EM estimates
+  gamma_local[k, ] <- gammas_old
+  beta1_local[, , k] <- beta1_old
+  mu_local[, , k] <- mu_old
+  sigma_local[, , k] <- sigma_old
 }
 
 
@@ -751,11 +887,18 @@ for (k in 2:s) {
         gammas_old, k
       )
 
+    if (!is.finite(increment) || increment < -1e-8) {
+      message("Gamma-only EM update rejected at site ", k,
+              " and iteration ", iter,
+              " because the log-likelihood decreased.")
+      break
+    }
+
     gammas_old <- gammas_new
     iter <- iter + 1
   }
 
-  gamma_initial[k, ] <- gammas_new
+  gamma_initial[k, ] <- gammas_old
 }
 
 
@@ -774,9 +917,14 @@ total_hess <- matrix(0, length(theta_initial), length(theta_initial))
 plan(multisession, workers = parallel::detectCores() - 1)
 
 results <- future_lapply(2:s, function(k) {
-  list(
-    grad = grad(f = loglike_obs, x0 = theta_initial, k = k),
-    hess = hessian(f = loglike_obs, x0 = theta_initial, k = k)
+  compute_site_grad_hess_reduced(
+    loglike_obs_fun = loglike_obs,
+    theta_ref = theta_initial,
+    k = k,
+    l = l,
+    s = s,
+    d1 = d1,
+    d2 = d2
   )
 })
 
@@ -830,7 +978,7 @@ iter <- 0
 increment <- Inf
 
 amat <- cbind(rep(1, l), diag(rep(1, l)))
-bvec <- c(1, rep(1e-6, l))
+bvec <- c(1, rep(eps_par, l))
 
 exp_con <- matrix(NA, nrow = n_site[1], ncol = l)
 
@@ -897,8 +1045,8 @@ while ((increment > tol) && (iter < iter_max)) {
     par = c(beta_old),
     fn = majorize_beta,
     method = "L-BFGS-B",
-    lower = c(rep(1e-6, l * d1), rep(-Inf, l * d2), rep(1e-6, l * d2)),
-    upper = c(rep(1 - 1e-6, l * d1), rep(Inf, l * d2), rep(Inf, l * d2)),
+    lower = c(rep(eps_par, l * d1), rep(-Inf, l * d2), rep(eps_par, l * d2)),
+    upper = c(rep(1 - eps_par, l * d1), rep(Inf, l * d2), rep(Inf, l * d2)),
     control = list(fnscale = -1, maxit = 20, trace = 1, REPORT = 1)
   )
   beta_new <- res_iter$par
@@ -950,13 +1098,19 @@ while ((increment > tol) && (iter < iter_max)) {
 }
 
 
-beta1_mm <- matrix(beta_new[1:(l * d1)], nrow = l, ncol = d1)
-mu_mm <- matrix(beta_new[(l * d1 + 1):(l * d1 + l * d2)],
+# Use the latest accepted MM update. If the last proposed update was rejected,
+# beta_new/gamma_new correspond to that rejected proposal, while beta_old/gamma_old
+# remain the latest accepted values.
+beta_final <- beta_old
+gamma_final <- gamma_old
+
+beta1_mm <- matrix(beta_final[1:(l * d1)], nrow = l, ncol = d1)
+mu_mm <- matrix(beta_final[(l * d1 + 1):(l * d1 + l * d2)],
   nrow = l, ncol = d2
 )
-sigma_mm <- matrix(beta_new[(l * d1 + l * d2 + 1):
+sigma_mm <- matrix(beta_final[(l * d1 + l * d2 + 1):
   (l * d1 + l * d2 + l * d2)], nrow = l, ncol = d2)
-gamma_mm <- gamma_new
+gamma_mm <- gamma_final
 
 
 rownames(gamma_mm) <- paste("Institution", seq_len(s))
@@ -968,6 +1122,17 @@ rownames(mu_mm) <- rownames(sigma_mm) <- paste("Class", seq_len(l))
 
 #######################
 # prepare data
+
+# Recompute posterior class probabilities at the final accepted MM estimator.
+# This ensures class assignments and all downstream summaries use the final fit.
+exp_con <- compute_posterior_site(
+  my_beta1 = beta1_mm,
+  my_mu = mu_mm,
+  my_sigma = sigma_mm,
+  my_gammas = gamma_mm[1, ],
+  k = 1
+)
+
 class_assign_inst_lead <- max.col(exp_con)
 df <- my_data_all[[1]]
 df <- cbind(df, class_assign_inst_lead = class_assign_inst_lead)
