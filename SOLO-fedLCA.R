@@ -32,7 +32,7 @@ library(future.apply)
 
 
 # observed log-likelihood of one site
-# assume log-normal for continuous variables
+# assume binary categorical variables and log-normally distributed continuous variables
 loglike_single <- function(my_beta1, my_mu, my_sigma, my_gammas, k = NA) {
   data_k <- my_data[[k]]
   n_k <- n_site[k] # sample size of k-th dataset
